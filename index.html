@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WebAuthn Windows Hello Timing Test</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f2e8;
+      --fg: #16201c;
+      --muted: #607067;
+      --card: #fffaf0;
+      --accent: #0f766e;
+      --accent-2: #d97706;
+      --border: rgba(22, 32, 28, 0.16);
+      --code-bg: #111827;
+      --code-fg: #f9fafb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111713;
+        --fg: #ecf4ee;
+        --muted: #a7b8ad;
+        --card: #18221d;
+        --accent: #5eead4;
+        --accent-2: #fbbf24;
+        --border: rgba(236, 244, 238, 0.18);
+        --code-bg: #050807;
+        --code-fg: #e5e7eb;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Aptos", "Segoe UI", sans-serif;
+      color: var(--fg);
+      background:
+        radial-gradient(circle at top left, rgba(15, 118, 110, 0.20), transparent 34rem),
+        radial-gradient(circle at bottom right, rgba(217, 119, 6, 0.18), transparent 28rem),
+        var(--bg);
+    }
+    main {
+      width: min(920px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 56px 0;
+    }
+    .hero {
+      display: grid;
+      gap: 18px;
+      margin-bottom: 28px;
+    }
+    h1 {
+      font-size: clamp(2rem, 5vw, 4.25rem);
+      line-height: 0.95;
+      letter-spacing: -0.06em;
+      margin: 0;
+      max-width: 760px;
+    }
+    p { color: var(--muted); font-size: 1.08rem; line-height: 1.55; margin: 0; }
+    .card {
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--card) 88%, transparent);
+      border-radius: 24px;
+      padding: 24px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.12);
+      backdrop-filter: blur(12px);
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 22px 0;
+    }
+    button {
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      padding: 12px 18px;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      color: white;
+      background: var(--accent);
+      transition: transform 140ms ease, filter 140ms ease;
+    }
+    button.secondary { background: var(--accent-2); color: #1f1300; }
+    button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--border); }
+    button:hover { transform: translateY(-1px); filter: brightness(1.04); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .metric {
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 14px;
+      background: rgba(255, 255, 255, 0.12);
+    }
+    .metric strong { display: block; font-size: 1.4rem; margin-top: 6px; }
+    pre {
+      min-height: 220px;
+      max-height: 460px;
+      overflow: auto;
+      margin: 18px 0 0;
+      padding: 16px;
+      border-radius: 18px;
+      background: var(--code-bg);
+      color: var(--code-fg);
+      white-space: pre-wrap;
+      line-height: 1.45;
+    }
+    .warning { color: var(--accent-2); font-weight: 700; }
+    @media (max-width: 720px) {
+      main { padding: 32px 0; }
+      .grid { grid-template-columns: 1fr; }
+      .card { padding: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="hero">
+      <p>Local WebAuthn probe</p>
+      <h1>Windows Hello timing without extensions in the middle.</h1>
+      <p>This page calls the browser WebAuthn API from <code>localhost</code>. Use it to compare Windows Hello prompt latency against another app.</p>
+    </section>
+
+    <section class="card">
+      <p id="status">Checking WebAuthn availability...</p>
+      <div class="actions">
+        <button id="register">Register Windows Hello Credential</button>
+        <button id="auth" class="secondary">Authenticate</button>
+        <button id="clear" class="ghost">Clear Saved Credential</button>
+      </div>
+      <div class="grid" aria-label="timing summary">
+        <div class="metric">Last operation<strong id="last-op">None</strong></div>
+        <div class="metric">Last total time<strong id="last-time">-</strong></div>
+        <div class="metric">Saved credential<strong id="saved-state">No</strong></div>
+      </div>
+      <pre id="log" aria-live="polite"></pre>
+    </section>
+  </main>
+
+<script>
+const logEl = document.getElementById('log');
+const statusEl = document.getElementById('status');
+const lastOpEl = document.getElementById('last-op');
+const lastTimeEl = document.getElementById('last-time');
+const savedStateEl = document.getElementById('saved-state');
+const registerButton = document.getElementById('register');
+const authButton = document.getElementById('auth');
+
+function log(message) {
+  const line = `${new Date().toISOString()}  ${message}`;
+  console.log(line);
+  logEl.textContent += line + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function setLast(operation, elapsedMs) {
+  lastOpEl.textContent = operation;
+  lastTimeEl.textContent = `${elapsedMs} ms`;
+}
+
+function updateSavedState() {
+  savedStateEl.textContent = localStorage.getItem('credentialId') ? 'Yes' : 'No';
+}
+
+function toBase64Url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function fromBase64Url(value) {
+  value = value.replace(/-/g, '+').replace(/_/g, '/');
+  while (value.length % 4) value += '=';
+  return Uint8Array.from(atob(value), character => character.charCodeAt(0));
+}
+
+function randomBytes(length) {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return bytes;
+}
+
+async function checkAvailability() {
+  const secure = window.isSecureContext;
+  const available = Boolean(window.PublicKeyCredential);
+  statusEl.innerHTML = `Origin: <strong>${location.origin}</strong>. Secure context: <strong>${secure}</strong>. WebAuthn available: <strong>${available}</strong>.`;
+  if (!secure || !available) {
+    statusEl.classList.add('warning');
+    registerButton.disabled = true;
+    authButton.disabled = true;
+  }
+  updateSavedState();
+  log(`Loaded on ${location.origin}. Secure context: ${secure}. WebAuthn available: ${available}.`);
+}
+
+async function registerCredential() {
+  log('Register clicked. Calling navigator.credentials.create now. Watch for the Windows Hello prompt.');
+  const started = performance.now();
+  try {
+    const credential = await navigator.credentials.create({
+      publicKey: {
+        challenge: randomBytes(32),
+        rp: { name: 'Local WebAuthn Timing Test' },
+        user: {
+          id: randomBytes(16),
+          name: 'local-test@example.invalid',
+          displayName: 'Local Test User'
+        },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 }
+        ],
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          userVerification: 'required',
+          residentKey: 'discouraged',
+          requireResidentKey: false
+        },
+        timeout: 60000,
+        attestation: 'none'
+      }
+    });
+    const elapsed = Math.round(performance.now() - started);
+    localStorage.setItem('credentialId', toBase64Url(credential.rawId));
+    setLast('Register', elapsed);
+    updateSavedState();
+    log(`Register resolved: ${elapsed} ms. Credential saved locally for Authenticate.`);
+  } catch (error) {
+    const elapsed = Math.round(performance.now() - started);
+    setLast('Register failed', elapsed);
+    log(`Register failed after ${elapsed} ms: ${error.name}: ${error.message}`);
+  }
+}
+
+async function authenticateCredential() {
+  const savedCredential = localStorage.getItem('credentialId');
+  if (!savedCredential) {
+    log('No saved credential. Click Register first.');
+    return;
+  }
+  log('Authenticate clicked. Calling navigator.credentials.get now. Watch for the Windows Hello prompt.');
+  const started = performance.now();
+  try {
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: randomBytes(32),
+        allowCredentials: [{ type: 'public-key', id: fromBase64Url(savedCredential) }],
+        userVerification: 'required',
+        timeout: 60000
+      }
+    });
+    const elapsed = Math.round(performance.now() - started);
+    setLast('Authenticate', elapsed);
+    log(`Authenticate resolved: ${elapsed} ms. Credential id length: ${assertion.rawId.byteLength}.`);
+  } catch (error) {
+    const elapsed = Math.round(performance.now() - started);
+    setLast('Authenticate failed', elapsed);
+    log(`Authenticate failed after ${elapsed} ms: ${error.name}: ${error.message}`);
+  }
+}
+
+registerButton.addEventListener('click', registerCredential);
+authButton.addEventListener('click', authenticateCredential);
+document.getElementById('clear').addEventListener('click', () => {
+  localStorage.removeItem('credentialId');
+  updateSavedState();
+  log('Cleared saved credential ID from localStorage.');
+});
+
+checkAvailability();
+</script>
+</body>
+</html>

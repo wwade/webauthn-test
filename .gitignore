@@ -1,0 +1,4 @@
+# Local runtime artifacts
+*.log
+.DS_Store
+Thumbs.db
